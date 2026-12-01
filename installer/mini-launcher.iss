@@ -311,24 +311,25 @@ const
 // works once the driver is there, so on failure say how to install it by hand.
 procedure InstallReaderDriver();
 var
-  Params: String;
+  Args, Params: String;
   Code: Integer;
-  Started, PrevRedir: Boolean;
+  Started: Boolean;
 begin
-  Params := '/add-driver "' + ExpandConstant('{app}\driver\CH341SER.INF') + '" /install';
-  Log('Running pnputil ' + Params);
-  // Setup is 32-bit, where System32 means SysWOW64 (which has no pnputil); only the
-  // 64-bit pnputil can install drivers on 64-bit Windows. Sysnative is the 64-bit
-  // System32 as seen by a 32-bit process with redirection on.
-  PrevRedir := EnableFsRedirection(True);
-  try
-    Started := ShellExec('runas', ExpandConstant('{sysnative}\pnputil.exe'), Params, '', SW_HIDE,
-                         ewWaitUntilTerminated, Code);
-  finally
-    EnableFsRedirection(PrevRedir);
-  end;
+  Args := ' /add-driver "' + ExpandConstant('{app}\driver\CH341SER.INF') + '" /install';
+  // Only the 64-bit pnputil can install drivers on 64-bit Windows, and Setup is
+  // 32-bit. Neither path works for it on every PC: with a real UAC prompt the
+  // elevated process is started by a 64-bit service, which has no Sysnative (error
+  // 3, path not found), while a 32-bit caller can't see System32\pnputil.exe at all
+  // (error 2). So elevate cmd.exe, which exists in both views, and let it pick:
+  // Sysnative if cmd turned out 32-bit, else System32. Its exit code is pnputil's.
+  Params := '/d /s /c "if exist "%SystemRoot%\Sysnative\pnputil.exe" ' +
+    '("%SystemRoot%\Sysnative\pnputil.exe"' + Args + ') ' +
+    'else ("%SystemRoot%\System32\pnputil.exe"' + Args + ')"';
+  Log('Running cmd.exe ' + Params);
+  Started := ShellExec('runas', ExpandConstant('{cmd}'), Params, '', SW_HIDE,
+                       ewWaitUntilTerminated, Code);
   if not Started then begin
-    Log(Format('Could not start pnputil: %d %s', [Code, SysErrorMessage(Code)]));
+    Log(Format('Could not start cmd.exe for pnputil: %d %s', [Code, SysErrorMessage(Code)]));
     if Code <> ERROR_CANCELLED then
       SuppressibleMsgBox('Could not install the reader''s USB driver: ' + SysErrorMessage(Code) +
         Para + 'To install it later, right-click CH341SER.INF in ' +

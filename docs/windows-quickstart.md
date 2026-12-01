@@ -18,13 +18,13 @@ Download it from the repository's
 [**Releases** page](https://github.com/plomdawg/mini-launcher/releases) on GitHub. Open the
 newest release and, under **Assets**, download
 `mini-launcher-<version>-windows-x86_64-setup.exe` (for example
-`mini-launcher-0.6.2-windows-x86_64-setup.exe`) and `SHA256SUMS`.
+`mini-launcher-0.6.3-windows-x86_64-setup.exe`) and `SHA256SUMS`.
 
 Optional but recommended: check that the download isn't damaged or tampered with. In
 PowerShell, in the folder where you downloaded both files, run:
 
 ```powershell
-Get-FileHash .\mini-launcher-0.6.2-windows-x86_64-setup.exe -Algorithm SHA256
+Get-FileHash .\mini-launcher-0.6.3-windows-x86_64-setup.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS
 ```
 
@@ -45,7 +45,7 @@ driver:
   (WCH's signed driver, bundled with the setup). It is only listed when the PC doesn't have
   this driver version or a newer one. If an older version is installed, it says **Update the
   reader's USB driver to version …** instead. Windows asks for admin rights once, after the files
-  are copied. If you say no, the launcher still installs. You can install the driver later by
+  are copied (the prompt names **Windows Command Processor**, which runs Windows' driver tool). If you say no, the launcher still installs. You can install the driver later by
   running the setup again, or by right-clicking `CH341SER.INF` in the `driver` folder of the
   install folder and choosing **Install**.
 - **Launch Mini Launcher** on the last page starts the tray app right away.
