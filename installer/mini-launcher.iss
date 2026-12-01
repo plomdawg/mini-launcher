@@ -259,6 +259,7 @@ const
   // pnputil: added to the driver store, no plugged-in device needed updating.
   ERROR_NO_MORE_ITEMS = 259;
   ERROR_SUCCESS_REBOOT_REQUIRED = 3010;
+  Para = #13#10#13#10;
 
 // Adds the bundled driver to the driver store and installs it on any plugged-in
 // CH340. Elevates just pnputil (one UAC prompt). Never fails the install: the app
@@ -275,10 +276,10 @@ begin
     Log(Format('Could not start pnputil: %d %s', [Code, SysErrorMessage(Code)]));
     if Code <> ERROR_CANCELLED then
       SuppressibleMsgBox('Could not install the reader''s USB driver: ' + SysErrorMessage(Code) +
-        #13#10#13#10 + 'To install it later, right-click CH341SER.INF in ' +
+        Para + 'To install it later, right-click CH341SER.INF in ' +
         ExpandConstant('{app}\driver') + ' and choose Install.', mbError, MB_OK, IDOK)
     else
-      SuppressibleMsgBox('The reader''s USB driver was not installed.' + #13#10#13#10 +
+      SuppressibleMsgBox('The reader''s USB driver was not installed.' + Para +
         'To install it later, right-click CH341SER.INF in ' + ExpandConstant('{app}\driver') +
         ' and choose Install, or run this setup again.', mbInformation, MB_OK, IDOK);
   end
@@ -287,7 +288,7 @@ begin
   else begin
     Log(Format('pnputil failed with %d', [Code]));
     SuppressibleMsgBox(Format('Installing the reader''s USB driver failed (pnputil exit code %d).', [Code]) +
-      #13#10#13#10 + 'To install it later, right-click CH341SER.INF in ' +
+      Para + 'To install it later, right-click CH341SER.INF in ' +
       ExpandConstant('{app}\driver') + ' and choose Install.', mbError, MB_OK, IDOK);
   end;
 end;
