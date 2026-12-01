@@ -46,10 +46,8 @@ AppCopyright=Copyright (C) 2026 plomdawg and Mini Launcher contributors
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\{#AppName}
 DisableProgramGroupPage=yes
-; A 64-bit Setup (and so 64-bit install mode): {sys} is the real System32, so the
-; driver task runs the 64-bit pnputil and reads the 64-bit drivers folder.
-SetupArchitecture=x64
 ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 ; Named mutex held by a running tray app or `mini-launcher run`. Setup and the
 ; uninstaller first ask a running tray app to quit (CloseRunningApp below); if it is
@@ -268,11 +266,20 @@ procedure InstallReaderDriver();
 var
   Params: String;
   Code: Integer;
+  Started, PrevRedir: Boolean;
 begin
   Params := '/add-driver "' + ExpandConstant('{app}\driver\CH341SER.INF') + '" /install';
   Log('Running pnputil ' + Params);
-  if not ShellExec('runas', ExpandConstant('{sys}\pnputil.exe'), Params, '', SW_HIDE,
-                   ewWaitUntilTerminated, Code) then begin
+  // Setup is 32-bit: without this, System32 means SysWOW64, and only the 64-bit
+  // pnputil can install drivers on 64-bit Windows.
+  PrevRedir := EnableFsRedirection(False);
+  try
+    Started := ShellExec('runas', ExpandConstant('{sys}\pnputil.exe'), Params, '', SW_HIDE,
+                         ewWaitUntilTerminated, Code);
+  finally
+    EnableFsRedirection(PrevRedir);
+  end;
+  if not Started then begin
     Log(Format('Could not start pnputil: %d %s', [Code, SysErrorMessage(Code)]));
     if Code <> ERROR_CANCELLED then
       SuppressibleMsgBox('Could not install the reader''s USB driver: ' + SysErrorMessage(Code) +
