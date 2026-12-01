@@ -13,7 +13,11 @@ $tray = Join-Path $dir 'mini-launcher-tray.exe'
 $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Mini Launcher.lnk'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{2CF94C44-B086-4260-A67B-B6EEFF027C09}_is1'
-$files = 'mini-launcher-tray.exe', 'mini-launcher.exe', 'LICENSE.txt', 'DepartureMono-OFL.txt'
+$files = 'mini-launcher-tray.exe', 'mini-launcher.exe', 'LICENSE.txt', 'DepartureMono-OFL.txt',
+    'driver\CH341SER.INF', 'driver\CH341SER.CAT', 'driver\CH341S64.sys'
+# The bundled CH340 driver, and where pnputil puts it (the readerdriver task is on by default on a PC without it).
+$bundledSys = Join-Path $PSScriptRoot 'drivers\ch341ser\CH341S64.sys'
+$storeSys = Join-Path $env:SystemRoot 'System32\DriverStore\FileRepository\ch341ser.inf_*\CH341S64.sys'
 # User data lives outside the install dir and must survive uninstall.
 $userFiles = @(
     (Join-Path $env:APPDATA 'mini-launcher\config\config.toml'),
@@ -72,6 +76,10 @@ $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
 Check ((Test-Path $shortcut) -and $lnk.TargetPath -eq $tray) "Start menu shortcut -> $($lnk.TargetPath)"
 $entry = Get-ItemProperty $uninstallKey
 Check ($entry.DisplayVersion -eq $Version) "HKCU uninstall entry, version $($entry.DisplayVersion)"
+Select-String -Path install-notask.log -Pattern 'CH340|pnputil|Tasks' | ForEach-Object { Write-Host "  log: $($_.Line)" }
+$want = [version](Get-Item $bundledSys).VersionInfo.FileVersionRaw
+$have = @(Get-Item $storeSys -ErrorAction SilentlyContinue | ForEach-Object { $_.VersionInfo.FileVersionRaw })
+Check (@($have | Where-Object { $_ -ge $want }).Count -gt 0) "CH340 driver $want in the driver store (found: $($have -join ', '))"
 
 # 2. Reinstall over it with the task: same Run value core::autostart writes for the tray.
 Invoke $Setup ($quiet + '/TASKS=autostart', '/LOG=install-task.log')
