@@ -37,6 +37,12 @@
 #if DriverPackageVersion == "" || Pos(",", DriverVer) == 0
   #error Could not read DriverVer from drivers\ch341ser\CH341SER.INF
 #endif
+#define DriverName "WCH CH341SER"
+; Placeholders, replaced at runtime with the installed version (and matched to find
+; the row): keep them unique among the task descriptions.
+; No apostrophes: they are used inside Pascal strings.
+#define UpdateCaption "Update the CH340 reader driver"
+#define CurrentCaption "CH340 reader driver already installed"
 
 [Setup]
 ; Never change AppId: it identifies the install for upgrades and uninstall.
@@ -73,10 +79,12 @@ UsePreviousTasks=no
 
 [Tasks]
 Name: "autostart"; Description: "Start {#AppName} when I sign in"
-; At most one of these is listed, only when the PC needs it. Needs admin: Windows
-; asks once, after the files.
-Name: "readerdriver"; Description: "Install the reader's USB driver (CH340, version {#DriverPackageVersion}; asks for admin)"; Check: ReaderDriverMissing
-Name: "readerdriverupdate"; Description: "Update the reader's USB driver to version {#DriverPackageVersion} (an older version is installed; asks for admin)"; Check: ReaderDriverOutdated
+; Exactly one of these is listed. Install/update need admin: Windows asks once,
+; after the files. "readerdrivercurrent" only informs: it is shown ticked and
+; greyed out and does nothing. CurPageChanged fills in the installed version.
+Name: "readerdriver"; Description: "Install the reader's USB driver ({#DriverName} {#DriverPackageVersion}; asks for admin)"; Check: ReaderDriverMissing
+Name: "readerdriverupdate"; Description: "{#UpdateCaption}"; Check: ReaderDriverOutdated
+Name: "readerdrivercurrent"; Description: "{#CurrentCaption}"; Check: ReaderDriverCurrent
 
 [Files]
 Source: "{#PayloadDir}\{#TrayExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -132,19 +140,6 @@ end;
 
 var
   TasksDefaulted: Boolean;
-
-// Upgrade: default the task to the current state, so re-running setup doesn't turn
-// start at login back on after the user turned it off in the tray. Runs for
-// silent installs too (they still step through the pages).
-procedure CurPageChanged(CurPageID: Integer);
-begin
-  if (CurPageID = wpSelectTasks) and not TasksDefaulted then begin
-    TasksDefaulted := True;
-    if (WizardForm.PrevAppDir <> '') and not AutostartFromCommandLine() and
-       not RunValueInDir(WizardForm.PrevAppDir) then
-      WizardSelectTasks('!autostart');
-  end;
-end;
 
 const
   EVENT_MODIFY_STATE = 2;
@@ -224,18 +219,6 @@ begin
     Exec(PrevTrayExe, '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
 end;
 
-// True if FileName exists and its version is at least the bundled driver's.
-function UpToDate(const FileName: String): Boolean;
-var
-  Installed, Bundled: Int64;
-begin
-  Result := GetPackedVersion(FileName, Installed);
-  if Result then begin
-    Bundled := PackVersionComponents({#StringChange(DriverVersion, ".", ", ")});
-    Result := ComparePackedVersion(Installed, Bundled) >= 0;
-  end;
-end;
-
 const
   DRIVER_UNKNOWN = 0;
   DRIVER_CURRENT = 1;
@@ -244,45 +227,72 @@ const
 
 var
   DriverStateCache: Integer;
+  // Highest installed CH340 driver: its package version (INF DriverVer), or the
+  // .sys file version when there is no INF next to it.
+  InstalledDriverVersion: String;
+  // DriverState scratch: whether a copy was found, and the newest one's version.
+  DriverFound: Boolean;
+  DriverBest: Int64;
+
+// Version to show for an installed copy of the driver: DriverVer from the INF next
+// to Sys ("mm/dd/yyyy, x.y.z.w" -> "x.y.z.w"), else the file version of Sys.
+function ShownVersion(const Sys: String): String;
+var
+  DriverVer: String;
+begin
+  DriverVer := GetIniString('Version', 'DriverVer', '', ExtractFilePath(Sys) + 'ch341ser.inf');
+  if Pos(',', DriverVer) > 0 then
+    Result := Trim(Copy(DriverVer, Pos(',', DriverVer) + 1, Length(DriverVer)))
+  else if not GetVersionNumbersString(Sys, Result) then
+    Result := '?';
+end;
 
 // Checks the CH340 driver in use (System32\drivers) and in the driver store (where
 // pnputil puts it when no reader is plugged in; Windows installs it from there when
 // one is). Current if any copy is the bundled version or newer; outdated if only
 // older copies exist; missing if there are none. Computed once.
-function DriverState(): Integer;
+// Notes the driver copy at Sys if it is the newest seen so far. Called last for
+// driver store copies, so they win a tie (they have the INF with the package version).
+procedure ConsiderDriver(const Sys: String);
 var
-  Store, Sys: String;
-  Find: TFindRec;
-  Found: Boolean;
   Version: Int64;
 begin
+  if GetPackedVersion(Sys, Version) and
+     (not DriverFound or (ComparePackedVersion(Version, DriverBest) >= 0)) then begin
+    DriverFound := True;
+    DriverBest := Version;
+    InstalledDriverVersion := ShownVersion(Sys);
+  end;
+end;
+
+function DriverState(): Integer;
+var
+  Store: String;
+  Find: TFindRec;
+begin
   if DriverStateCache = DRIVER_UNKNOWN then begin
-    Sys := ExpandConstant('{sys}\drivers\{#DriverSys}');
-    Found := GetPackedVersion(Sys, Version);
-    if UpToDate(Sys) then
-      DriverStateCache := DRIVER_CURRENT;
+    DriverFound := False;
+    ConsiderDriver(ExpandConstant('{sys}\drivers\{#DriverSys}'));
     Store := ExpandConstant('{sys}\DriverStore\FileRepository\');
-    if (DriverStateCache = DRIVER_UNKNOWN) and FindFirst(Store + 'ch341ser.inf_*', Find) then
+    if FindFirst(Store + 'ch341ser.inf_*', Find) then
       try
         repeat
-          Sys := Store + Find.Name + '\{#DriverSys}';
-          if GetPackedVersion(Sys, Version) then
-            Found := True;
-          if UpToDate(Sys) then
-            DriverStateCache := DRIVER_CURRENT;
-        until (DriverStateCache <> DRIVER_UNKNOWN) or not FindNext(Find);
+          ConsiderDriver(Store + Find.Name + '\{#DriverSys}');
+        until not FindNext(Find);
       finally
         FindClose(Find);
       end;
-    if DriverStateCache = DRIVER_CURRENT then
-      Log('CH340 driver {#DriverVersion} or newer already installed')
-    else if Found then begin
-      DriverStateCache := DRIVER_OUTDATED;
-      Log('Only CH340 drivers older than {#DriverVersion} installed');
-    end
-    else begin
+    if not DriverFound then begin
       DriverStateCache := DRIVER_MISSING;
       Log('No CH340 driver installed');
+    end
+    else if ComparePackedVersion(DriverBest, PackVersionComponents({#StringChange(DriverVersion, ".", ", ")})) >= 0 then begin
+      DriverStateCache := DRIVER_CURRENT;
+      Log('CH340 driver already installed: ' + InstalledDriverVersion);
+    end
+    else begin
+      DriverStateCache := DRIVER_OUTDATED;
+      Log('Older CH340 driver installed: ' + InstalledDriverVersion);
     end;
   end;
   Result := DriverStateCache;
@@ -297,6 +307,46 @@ end;
 function ReaderDriverOutdated(): Boolean;
 begin
   Result := DriverState() = DRIVER_OUTDATED;
+end;
+
+function ReaderDriverCurrent(): Boolean;
+begin
+  Result := DriverState() = DRIVER_CURRENT;
+end;
+
+// Tasks page: put the installed driver version in the update / already-installed
+// row, and make the already-installed row a ticked, greyed-out note.
+procedure ShowInstalledDriver();
+var
+  I: Integer;
+  List: TNewCheckListBox;
+begin
+  List := WizardForm.TasksList;
+  for I := 0 to List.Items.Count - 1 do
+    if List.ItemCaption[I] = '{#UpdateCaption}' then
+      List.ItemCaption[I] := 'Update the reader''s USB driver ({#DriverName}) from ' +
+        InstalledDriverVersion + ' to {#DriverPackageVersion} (asks for admin)'
+    else if List.ItemCaption[I] = '{#CurrentCaption}' then begin
+      List.ItemCaption[I] := 'Reader''s USB driver already installed: {#DriverName} ' +
+        InstalledDriverVersion;
+      List.Checked[I] := True;
+      List.ItemEnabled[I] := False;
+    end;
+end;
+
+// Upgrade: default the task to the current state, so re-running setup doesn't turn
+// start at login back on after the user turned it off in the tray. Runs for
+// silent installs too (they still step through the pages).
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = wpSelectTasks then
+    ShowInstalledDriver();
+  if (CurPageID = wpSelectTasks) and not TasksDefaulted then begin
+    TasksDefaulted := True;
+    if (WizardForm.PrevAppDir <> '') and not AutostartFromCommandLine() and
+       not RunValueInDir(WizardForm.PrevAppDir) then
+      WizardSelectTasks('!autostart');
+  end;
 end;
 
 const

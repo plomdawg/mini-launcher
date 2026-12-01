@@ -87,6 +87,9 @@ Check ((RunValue) -eq $trayValue) "Run value = $(RunValue)"
 
 # 3. Upgrades follow the current start-at-login state: kept while on ...
 Invoke $Setup ($quiet + '/LOG=upgrade-on.log')
+# The driver from step 1 is now current: shown as installed, with its INF package version.
+$pkg = ((Get-Content (Join-Path $PSScriptRoot 'drivers\ch341ser\CH341SER.INF') | Where-Object { $_ -match '^DriverVer' }) -split ',')[-1].Trim()
+Check ([bool](Select-String -Path upgrade-on.log -SimpleMatch "CH340 driver already installed: $pkg")) "setup sees driver $pkg as installed"
 Check ((RunValue) -eq $trayValue) "upgrade keeps start at login on: $(RunValue)"
 # ... turned off when the task is unticked ...
 Invoke $Setup ($quiet + '/MERGETASKS=!autostart', '/LOG=upgrade-untick.log')
