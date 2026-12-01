@@ -30,6 +30,13 @@
 #if DriverVersion == ""
   #error Could not read the file version of drivers\ch341ser\CH341S64.sys
 #endif
+; The package version users see (INF DriverVer "mm/dd/yyyy, x.y.z.w"); the .sys file
+; version above can differ (4.0.2025.2 in package 4.0.2026.02).
+#define DriverVer ReadIni(AddBackslash(SourcePath) + DriverDir + "\CH341SER.INF", "Version", "DriverVer", "")
+#define DriverPackageVersion Trim(Copy(DriverVer, Pos(",", DriverVer) + 1, 100))
+#if DriverPackageVersion == "" || Pos(",", DriverVer) == 0
+  #error Could not read DriverVer from drivers\ch341ser\CH341SER.INF
+#endif
 
 [Setup]
 ; Never change AppId: it identifies the install for upgrades and uninstall.
@@ -42,7 +49,7 @@ AppSupportURL={#RepoUrl}/issues
 AppUpdatesURL={#RepoUrl}/releases
 AppCopyright=Copyright (C) 2026 plomdawg and Mini Launcher contributors
 ; Per-user only; no PrivilegesRequiredOverridesAllowed. Setup itself never runs as
-; admin; only the readerdriver task elevates pnputil.
+; admin; only the reader driver tasks elevate pnputil.
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\{#AppName}
 DisableProgramGroupPage=yes
@@ -66,8 +73,10 @@ UsePreviousTasks=no
 
 [Tasks]
 Name: "autostart"; Description: "Start {#AppName} when I sign in"
-; Only listed when the PC needs it. Needs admin: Windows asks once, after the files.
-Name: "readerdriver"; Description: "Install the reader's USB driver (CH340, version {#DriverVersion}; asks for admin)"; Check: ReaderDriverNeeded
+; At most one of these is listed, only when the PC needs it. Needs admin: Windows
+; asks once, after the files.
+Name: "readerdriver"; Description: "Install the reader's USB driver (CH340, version {#DriverPackageVersion}; asks for admin)"; Check: ReaderDriverMissing
+Name: "readerdriverupdate"; Description: "Update the reader's USB driver to version {#DriverPackageVersion} (an older version is installed; asks for admin)"; Check: ReaderDriverOutdated
 
 [Files]
 Source: "{#PayloadDir}\{#TrayExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -227,29 +236,67 @@ begin
   end;
 end;
 
-// Task check: no CH340 driver, or only older ones than the bundled package, in use
-// (System32\drivers) or in the driver store (where pnputil puts it when no reader
-// is plugged in; Windows installs it from there when one is).
-function ReaderDriverNeeded(): Boolean;
+const
+  DRIVER_UNKNOWN = 0;
+  DRIVER_CURRENT = 1;
+  DRIVER_MISSING = 2;
+  DRIVER_OUTDATED = 3;
+
 var
-  Store: String;
+  DriverStateCache: Integer;
+
+// Checks the CH340 driver in use (System32\drivers) and in the driver store (where
+// pnputil puts it when no reader is plugged in; Windows installs it from there when
+// one is). Current if any copy is the bundled version or newer; outdated if only
+// older copies exist; missing if there are none. Computed once.
+function DriverState(): Integer;
+var
+  Store, Sys: String;
   Find: TFindRec;
+  Found: Boolean;
+  Version: Int64;
 begin
-  Result := not UpToDate(ExpandConstant('{sys}\drivers\{#DriverSys}'));
-  Store := ExpandConstant('{sys}\DriverStore\FileRepository\');
-  if Result and FindFirst(Store + 'ch341ser.inf_*', Find) then
-    try
-      repeat
-        if UpToDate(Store + Find.Name + '\{#DriverSys}') then
-          Result := False;
-      until not Result or not FindNext(Find);
-    finally
-      FindClose(Find);
+  if DriverStateCache = DRIVER_UNKNOWN then begin
+    Sys := ExpandConstant('{sys}\drivers\{#DriverSys}');
+    Found := GetPackedVersion(Sys, Version);
+    if UpToDate(Sys) then
+      DriverStateCache := DRIVER_CURRENT;
+    Store := ExpandConstant('{sys}\DriverStore\FileRepository\');
+    if (DriverStateCache = DRIVER_UNKNOWN) and FindFirst(Store + 'ch341ser.inf_*', Find) then
+      try
+        repeat
+          Sys := Store + Find.Name + '\{#DriverSys}';
+          if GetPackedVersion(Sys, Version) then
+            Found := True;
+          if UpToDate(Sys) then
+            DriverStateCache := DRIVER_CURRENT;
+        until (DriverStateCache <> DRIVER_UNKNOWN) or not FindNext(Find);
+      finally
+        FindClose(Find);
+      end;
+    if DriverStateCache = DRIVER_CURRENT then
+      Log('CH340 driver {#DriverVersion} or newer already installed')
+    else if Found then begin
+      DriverStateCache := DRIVER_OUTDATED;
+      Log('Only CH340 drivers older than {#DriverVersion} installed');
+    end
+    else begin
+      DriverStateCache := DRIVER_MISSING;
+      Log('No CH340 driver installed');
     end;
-  if Result then
-    Log('No CH340 driver {#DriverVersion} or newer installed')
-  else
-    Log('CH340 driver {#DriverVersion} or newer already installed');
+  end;
+  Result := DriverStateCache;
+end;
+
+// Task checks.
+function ReaderDriverMissing(): Boolean;
+begin
+  Result := DriverState() = DRIVER_MISSING;
+end;
+
+function ReaderDriverOutdated(): Boolean;
+begin
+  Result := DriverState() = DRIVER_OUTDATED;
 end;
 
 const
@@ -307,7 +354,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
     InstallDone := True;
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('readerdriver') then
+  if (CurStep = ssPostInstall) and (WizardIsTaskSelected('readerdriver') or WizardIsTaskSelected('readerdriverupdate')) then
     InstallReaderDriver();
   if (CurStep = ssPostInstall) and not WizardIsTaskSelected('autostart') and
      RunValueInDir(ExpandConstant('{app}')) then

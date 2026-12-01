@@ -15,7 +15,7 @@ $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{2CF94C44-B086-4260-A67B-B6EEFF027C09}_is1'
 $files = 'mini-launcher-tray.exe', 'mini-launcher.exe', 'LICENSE.txt', 'DepartureMono-OFL.txt',
     'driver\CH341SER.INF', 'driver\CH341SER.CAT', 'driver\CH341S64.sys'
-# The bundled CH340 driver, and where pnputil puts it (the readerdriver task is on by default).
+# The bundled CH340 driver, and where pnputil puts it (the readerdriver task is on by default on a PC without it).
 $bundledSys = Join-Path $PSScriptRoot 'drivers\ch341ser\CH341S64.sys'
 $storeSys = Join-Path $env:SystemRoot 'System32\DriverStore\FileRepository\ch341ser.inf_*\CH341S64.sys'
 # User data lives outside the install dir and must survive uninstall.

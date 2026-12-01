@@ -23,8 +23,9 @@ All files listed in the INF must stay together: `CH341SER.CAT` signs the whole s
 1. Download `CH341SER.ZIP` from the page above and replace these files with its `WIN 1X`
    folder.
 2. Update the table above.
-3. The installer compares the file version of `CH341S64.sys` here with the one in
-   `%SystemRoot%\System32\drivers`, so a newer package is offered to PCs with an older one.
-   Nothing else needs changing.
+3. The installer compares the file version of `CH341S64.sys` here with the copies in
+   `%SystemRoot%\System32\drivers` and the driver store: PCs with none get "Install the
+   reader's USB driver", PCs with only older ones get "Update the reader's USB driver". The
+   version shown is read from the INF's `DriverVer`. Nothing else needs changing.
 4. Run the release dry run. `installer/test-install.ps1` checks that the package installs
    into the driver store.

@@ -43,7 +43,8 @@ driver:
   **Settings** screen of the settings window.
 - **Install the reader's USB driver** installs the driver for the reader's CH340 USB adapter
   (WCH's signed driver, bundled with the setup). It is only listed when the PC doesn't have
-  this driver version or a newer one. Windows asks for admin rights once, after the files
+  this driver version or a newer one. If an older version is installed, it says **Update the
+  reader's USB driver to version …** instead. Windows asks for admin rights once, after the files
   are copied. If you say no, the launcher still installs. You can install the driver later by
   running the setup again, or by right-clicking `CH341SER.INF` in the `driver` folder of the
   install folder and choosing **Install**.
