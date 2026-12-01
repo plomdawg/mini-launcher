@@ -32,7 +32,8 @@ The `Hash` from the first command must match the long hex string next to the sam
 in `SHA256SUMS` (upper/lower case doesn't matter). If they differ, delete the file and
 download it again.
 
-Run the setup. It installs for your user only and never asks for admin rights:
+Run the setup. It installs for your user only and needs admin rights only for the reader
+driver:
 
 - Files go to `%LOCALAPPDATA%\Programs\Mini Launcher` (`mini-launcher-tray.exe`, the tray
   app, and `mini-launcher.exe`, the command-line tool used below).
@@ -40,6 +41,12 @@ Run the setup. It installs for your user only and never asks for admin rights:
 - **Start Mini Launcher when I sign in** (ticked by default) starts the tray app at login.
   You can change this later with **Start at login** in the tray menu, or on the
   **Settings** screen of the settings window.
+- **Install the reader's USB driver** installs the driver for the reader's CH340 USB adapter
+  (WCH's signed driver, bundled with the setup). It is only listed when the PC doesn't have
+  this driver version or a newer one. Windows asks for admin rights once, after the files
+  are copied. If you say no, the launcher still installs. You can install the driver later by
+  running the setup again, or by right-clicking `CH341SER.INF` in the `driver` folder of the
+  install folder and choosing **Install**.
 - **Launch Mini Launcher** on the last page starts the tray app right away.
 
 The setup isn't code-signed yet, so Windows SmartScreen may say "Windows protected your PC":
@@ -99,8 +106,9 @@ kept; delete those folders by hand if you want them gone.
 
 **Portable alternative:** the release also has `mini-launcher-<version>-windows-x86_64.zip`
 with the same two programs and no installer. Unzip it somewhere permanent (for example
-`C:\Tools\mini-launcher\`); nothing is added to the Start menu or the uninstall list. SmartScreen
-applies the same way. Testers who want an unreleased build can download the
+`C:\Tools\mini-launcher\`); nothing is added to the Start menu or the uninstall list. If the
+reader's CH340 driver is missing, right-click `driver\CH341SER.INF` in the unzipped folder →
+**Install**. SmartScreen applies the same way. Testers who want an unreleased build can download the
 `mini-launcher-windows-x86_64` artifact from any green **CI** run in the repository's
 **Actions** tab (signed-in GitHub users only); it holds the same two programs.
 
@@ -141,11 +149,14 @@ writes the commands as `.\mini-launcher.exe ...`.
    regulator, so 5V is safe. The adapter's 3V3 pin can't supply enough current for the reader,
    which then doesn't answer. If the adapter has a jumper for the logic level (3.3V / 5V), set it
    to **3.3V**. If it has no jumper, that's fine too.
-3. **Plug the adapter into a USB port.** Windows normally installs the driver by itself.
+3. **Plug the adapter into a USB port.** The setup installed its driver (see
+   [step 1](#1-install-the-launcher)), so Windows sets it up by itself.
 4. **Find the COM port.** Open **Device Manager** (right-click the Start button) and expand
    **Ports (COM & LPT)**. The adapter shows up as **USB-SERIAL CH340 (COMx)**, for example
-   `USB-SERIAL CH340 (COM3)`. If it isn't there, or has a yellow warning sign, install the CH340
-   driver from the adapter maker (WCH) and plug it in again.
+   `USB-SERIAL CH340 (COM3)`. If it isn't there, or shows up under **Other devices** with a
+   yellow warning sign, the driver is missing: run the setup again and keep **Install the
+   reader's USB driver** ticked (or right-click `driver\CH341SER.INF` in the install folder →
+   **Install**), then plug the adapter in again.
 
 The launcher finds a CH340 adapter on its own when only one is plugged in. With any other
 adapter (for example a CP2102), or with more than one CH340, add `--port` with the COM number
@@ -178,7 +189,7 @@ If it fails, it prints a message starting with `error:`, often followed by a hin
 
 | Error says | What to do |
 |---|---|
-| `no USB serial ports found` | The adapter isn't detected. Plug it in again, try another USB port, check Device Manager, install the CH340 driver. |
+| `no USB serial ports found` | The adapter isn't detected. Plug it in again, try another USB port, check Device Manager, install the CH340 driver (run the setup again). |
 | `no CH340 reader adapter found among these ports` | Your adapter isn't a CH340. Pick its port from the list and run `diagnose --port COM3` (with your number). |
 | `more than one CH340 adapter found` | Unplug the other one, or pick one with `--port`. |
 | `COM port not found or in use by another program` | Wrong port number, or another program has the port open. Close serial monitors, the Arduino IDE, and any other `mini-launcher` window. |

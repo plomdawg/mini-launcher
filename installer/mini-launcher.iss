@@ -1,5 +1,7 @@
 ; Mini Launcher per-user installer (Inno Setup 6). No admin rights: installs to
-; %LOCALAPPDATA%\Programs\Mini Launcher and writes only to HKCU.
+; %LOCALAPPDATA%\Programs\Mini Launcher and writes only to HKCU. The one exception
+; is the optional reader driver task, which asks for admin (UAC) just to run
+; pnputil on the bundled CH340 driver.
 ;
 ; Build (see .github/workflows/release.yml):
 ;   ISCC.exe /DAppVersion=<cargo version> /DPayloadDir=<dir with both exes> /O<out dir> installer\mini-launcher.iss
@@ -20,6 +22,14 @@
 ; Must match mini_launcher_core::instance::NAME and QUIT_EVENT.
 #define AppMutex "Local\mini-launcher"
 #define QuitEvent "Local\mini-launcher-quit"
+; WCH's signed CH340 driver package (see drivers\ch341ser\README.md). Offered when
+; the installed CH341S64.SYS is missing or older than the bundled one.
+#define DriverDir "drivers\ch341ser"
+#define DriverSys "CH341S64.sys"
+#define DriverVersion GetVersionNumbersString(AddBackslash(SourcePath) + DriverDir + "\" + DriverSys)
+#if DriverVersion == ""
+  #error Could not read the file version of drivers\ch341ser\CH341S64.sys
+#endif
 
 [Setup]
 ; Never change AppId: it identifies the install for upgrades and uninstall.
@@ -31,12 +41,15 @@ AppPublisherURL={#RepoUrl}
 AppSupportURL={#RepoUrl}/issues
 AppUpdatesURL={#RepoUrl}/releases
 AppCopyright=Copyright (C) 2026 plomdawg and Mini Launcher contributors
-; Per-user only; no PrivilegesRequiredOverridesAllowed, so it never asks for admin.
+; Per-user only; no PrivilegesRequiredOverridesAllowed. Setup itself never runs as
+; admin; only the readerdriver task elevates pnputil.
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\{#AppName}
 DisableProgramGroupPage=yes
+; A 64-bit Setup (and so 64-bit install mode): {sys} is the real System32, so the
+; driver task runs the 64-bit pnputil and reads the 64-bit drivers folder.
+SetupArchitecture=x64
 ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 ; Named mutex held by a running tray app or `mini-launcher run`. Setup and the
 ; uninstaller first ask a running tray app to quit (CloseRunningApp below); if it is
@@ -55,6 +68,8 @@ UsePreviousTasks=no
 
 [Tasks]
 Name: "autostart"; Description: "Start {#AppName} when I sign in"
+; Only listed when the PC needs it. Needs admin: Windows asks once, after the files.
+Name: "readerdriver"; Description: "Install the reader's USB driver (CH340, version {#DriverVersion}; asks for admin)"; Check: ReaderDriverNeeded
 
 [Files]
 Source: "{#PayloadDir}\{#TrayExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -62,6 +77,10 @@ Source: "{#PayloadDir}\mini-launcher.exe"; DestDir: "{app}"; Flags: ignoreversio
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 ; The settings window embeds Departure Mono; the OFL travels with it.
 Source: "..\app\assets\fonts\DepartureMono-OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
+; Always copied, so the driver can also be installed later by hand (right-click the
+; .INF > Install). Removed on uninstall; the installed driver stays (other devices
+; may use it).
+Source: "{#DriverDir}\*"; Excludes: "README.md"; DestDir: "{app}\driver"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#TrayExe}"
@@ -198,11 +217,89 @@ begin
     Exec(PrevTrayExe, '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
 end;
 
-// Task unticked: turn start at login off if it starts this install.
+// True if FileName exists and its version is at least the bundled driver's.
+function UpToDate(const FileName: String): Boolean;
+var
+  Installed, Bundled: Int64;
+begin
+  Result := GetPackedVersion(FileName, Installed);
+  if Result then begin
+    PackVersionComponents({#StringChange(DriverVersion, ".", ", ")}, Bundled);
+    Result := ComparePackedVersion(Installed, Bundled) >= 0;
+  end;
+end;
+
+// Task check: no CH340 driver, or only older ones than the bundled package, in use
+// (System32\drivers) or in the driver store (where pnputil puts it when no reader
+// is plugged in; Windows installs it from there when one is).
+function ReaderDriverNeeded(): Boolean;
+var
+  Store: String;
+  Find: TFindRec;
+begin
+  Result := not UpToDate(ExpandConstant('{sys}\drivers\{#DriverSys}'));
+  Store := ExpandConstant('{sys}\DriverStore\FileRepository\');
+  if Result and FindFirst(Store + 'ch341ser.inf_*', Find) then
+    try
+      repeat
+        if UpToDate(Store + Find.Name + '\{#DriverSys}') then
+          Result := False;
+      until not Result or not FindNext(Find);
+    finally
+      FindClose(Find);
+    end;
+  if Result then
+    Log('No CH340 driver {#DriverVersion} or newer installed')
+  else
+    Log('CH340 driver {#DriverVersion} or newer already installed');
+end;
+
+const
+  ERROR_CANCELLED = 1223;
+  // pnputil: added to the driver store, no plugged-in device needed updating.
+  ERROR_NO_MORE_ITEMS = 259;
+  ERROR_SUCCESS_REBOOT_REQUIRED = 3010;
+
+// Adds the bundled driver to the driver store and installs it on any plugged-in
+// CH340. Elevates just pnputil (one UAC prompt). Never fails the install: the app
+// works once the driver is there, so on failure say how to install it by hand.
+procedure InstallReaderDriver();
+var
+  Params: String;
+  Code: Integer;
+begin
+  Params := '/add-driver "' + ExpandConstant('{app}\driver\CH341SER.INF') + '" /install';
+  Log('Running pnputil ' + Params);
+  if not ShellExec('runas', ExpandConstant('{sys}\pnputil.exe'), Params, '', SW_HIDE,
+                   ewWaitUntilTerminated, Code) then begin
+    Log(Format('Could not start pnputil: %d %s', [Code, SysErrorMessage(Code)]));
+    if Code <> ERROR_CANCELLED then
+      SuppressibleMsgBox('Could not install the reader''s USB driver: ' + SysErrorMessage(Code) +
+        #13#10#13#10 + 'To install it later, right-click CH341SER.INF in ' +
+        ExpandConstant('{app}\driver') + ' and choose Install.', mbError, MB_OK, IDOK)
+    else
+      SuppressibleMsgBox('The reader''s USB driver was not installed.' + #13#10#13#10 +
+        'To install it later, right-click CH341SER.INF in ' + ExpandConstant('{app}\driver') +
+        ' and choose Install, or run this setup again.', mbInformation, MB_OK, IDOK);
+  end
+  else if (Code = 0) or (Code = ERROR_NO_MORE_ITEMS) or (Code = ERROR_SUCCESS_REBOOT_REQUIRED) then
+    Log(Format('pnputil exited with %d: driver installed', [Code]))
+  else begin
+    Log(Format('pnputil failed with %d', [Code]));
+    SuppressibleMsgBox(Format('Installing the reader''s USB driver failed (pnputil exit code %d).', [Code]) +
+      #13#10#13#10 + 'To install it later, right-click CH341SER.INF in ' +
+      ExpandConstant('{app}\driver') + ' and choose Install.', mbError, MB_OK, IDOK);
+  end;
+end;
+
+// After the files: install the reader driver if that task is ticked, and turn
+// start at login off if its task is unticked and it starts this install.
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
     InstallDone := True;
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('readerdriver') then
+    InstallReaderDriver();
   if (CurStep = ssPostInstall) and not WizardIsTaskSelected('autostart') and
      RunValueInDir(ExpandConstant('{app}')) then
     RegDeleteValue(HKCU, '{#RunKey}', '{#RunValue}');

@@ -123,6 +123,8 @@ jobs:
             ../README.md \
             assets/fonts/DepartureMono-OFL.txt "../stage/$base/"
           cp ../LICENSE "../stage/$base/LICENSE.txt"
+          # The CH340 reader driver, as in the installer (right-click CH341SER.INF > Install).
+          cp -r ../installer/drivers/ch341ser "../stage/$base/driver"
           (cd ../stage && 7z a -tzip -bd "../dist/$base.zip" "$base")
           cd ../dist
           sha256sum --text "$base-setup.exe" "$base.zip" > SHA256SUMS
