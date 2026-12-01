@@ -270,11 +270,12 @@ var
 begin
   Params := '/add-driver "' + ExpandConstant('{app}\driver\CH341SER.INF') + '" /install';
   Log('Running pnputil ' + Params);
-  // Setup is 32-bit: without this, System32 means SysWOW64, and only the 64-bit
-  // pnputil can install drivers on 64-bit Windows.
-  PrevRedir := EnableFsRedirection(False);
+  // Setup is 32-bit, where System32 means SysWOW64 (which has no pnputil); only the
+  // 64-bit pnputil can install drivers on 64-bit Windows. Sysnative is the 64-bit
+  // System32 as seen by a 32-bit process with redirection on.
+  PrevRedir := EnableFsRedirection(True);
   try
-    Started := ShellExec('runas', ExpandConstant('{sys}\pnputil.exe'), Params, '', SW_HIDE,
+    Started := ShellExec('runas', ExpandConstant('{sysnative}\pnputil.exe'), Params, '', SW_HIDE,
                          ewWaitUntilTerminated, Code);
   finally
     EnableFsRedirection(PrevRedir);
