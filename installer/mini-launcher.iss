@@ -222,7 +222,7 @@ var
 begin
   Result := GetPackedVersion(FileName, Installed);
   if Result then begin
-    PackVersionComponents({#StringChange(DriverVersion, ".", ", ")}, Bundled);
+    Bundled := PackVersionComponents({#StringChange(DriverVersion, ".", ", ")});
     Result := ComparePackedVersion(Installed, Bundled) >= 0;
   end;
 end;
