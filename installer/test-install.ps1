@@ -76,6 +76,7 @@ $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
 Check ((Test-Path $shortcut) -and $lnk.TargetPath -eq $tray) "Start menu shortcut -> $($lnk.TargetPath)"
 $entry = Get-ItemProperty $uninstallKey
 Check ($entry.DisplayVersion -eq $Version) "HKCU uninstall entry, version $($entry.DisplayVersion)"
+Select-String -Path install-notask.log -Pattern 'CH340|pnputil|Tasks' | ForEach-Object { Write-Host "  log: $($_.Line)" }
 $want = [version](Get-Item $bundledSys).VersionInfo.FileVersionRaw
 $have = @(Get-Item $storeSys -ErrorAction SilentlyContinue | ForEach-Object { $_.VersionInfo.FileVersionRaw })
 Check (@($have | Where-Object { $_ -ge $want }).Count -gt 0) "CH340 driver $want in the driver store (found: $($have -join ', '))"
