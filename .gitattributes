@@ -1,1 +1,4 @@
 web/vendor/** linguist-vendored
+# WCH signed driver package: CH341SER.CAT hashes these exact bytes (incl. CRLFs).
+installer/drivers/ch341ser/** -text linguist-vendored
+installer/drivers/ch341ser/README.md text
