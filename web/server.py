@@ -15,7 +15,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 ROOT = Path(__file__).resolve().parent
-API_BASE = "https://www.steamgriddb.com/api/v2"
+STEAMGRIDDB_HOST = "www.steamgriddb.com"
+API_BASE = f"https://{STEAMGRIDDB_HOST}/api/v2"
 MAX_IMAGE_BYTES = 40 * 1024 * 1024
 # Raster formats the editor can place. SVG and anything else are refused by both image proxies.
 ALLOWED_IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/webp"})
@@ -44,6 +45,34 @@ class SafeImageRedirect(HTTPRedirectHandler):
         if not allowed_image_url(new_url):
             return None
         return super().redirect_request(request, file_pointer, code, message, headers, new_url)
+
+
+class SteamGridDBRedirectRefused(Exception):
+    """A SteamGridDB redirect left the allowlisted host.
+
+    Deliberately not a URLError: a refusal must not be mistaken for an upstream HTTP error.
+    """
+
+
+def allowed_steamgriddb_url(value: str) -> bool:
+    """Only https://www.steamgriddb.com (the API host), no userinfo, no fragment."""
+    return _secure_url_on_host(value, STEAMGRIDDB_HOST) is not None
+
+
+class SteamGridDBRedirect(HTTPRedirectHandler):
+    """Follow SteamGridDB redirects only while they stay on the API host.
+
+    The visitor's API key is stripped from every hop; a redirect anywhere else
+    raises SteamGridDBRedirectRefused instead of being followed.
+    """
+
+    def redirect_request(self, request, file_pointer, code, message, headers, new_url):
+        target = urljoin(request.full_url, new_url)
+        if not allowed_steamgriddb_url(target):
+            raise SteamGridDBRedirectRefused(new_url)
+        redirect = super().redirect_request(request, file_pointer, code, message, headers, target)
+        redirect.headers.pop("Authorization", None)
+        return redirect
 
 
 # --- LaunchBox Games DB -----------------------------------------------------
@@ -373,7 +402,7 @@ class PlomcaseHandler(SimpleHTTPRequestHandler):
                 self._send_json(400, {"error": "Enter a game title up to 128 characters long."})
                 return
             api_path = "search/autocomplete/" + quote(term, safe="")
-        elif len(segments) == 3 and segments[0] in {"grids", "logos"} and segments[1] == "game" and segments[2].isdigit():
+        elif len(segments) == 3 and segments[0] in {"grids", "logos"} and segments[1] == "game" and re.fullmatch(r"[0-9]+", segments[2]):
             api_path = "/".join(segments)
         else:
             self._send_json(400, {"error": "Only SteamGridDB game search, grids, and logos are allowed."})
@@ -385,10 +414,10 @@ class PlomcaseHandler(SimpleHTTPRequestHandler):
                 self._send_json(400, {"error": "Unsupported SteamGridDB filter."})
                 return
             value = values[0]
-            if key == "limit" and (not value.isdigit() or not 1 <= int(value) <= 50):
+            if key == "limit" and (not re.fullmatch(r"[0-9]+", value) or not 1 <= int(value) <= 50):
                 self._send_json(400, {"error": "SteamGridDB page size must be between 1 and 50."})
                 return
-            if key == "page" and (not value.isdigit() or int(value) > 10000):
+            if key == "page" and (not re.fullmatch(r"[0-9]+", value) or int(value) > 10000):
                 self._send_json(400, {"error": "Invalid result page."})
                 return
             query_items.append((key, value))
@@ -398,7 +427,10 @@ class PlomcaseHandler(SimpleHTTPRequestHandler):
             url += "?" + urlencode(query_items)
         request = Request(url, headers={"Authorization": auth, "Accept": "application/json", "User-Agent": "Plomcase/0.1"})
         try:
-            with build_opener().open(request, timeout=15) as response:
+            with build_opener(SteamGridDBRedirect()).open(request, timeout=15) as response:
+                if not allowed_steamgriddb_url(response.geturl()):
+                    self._send_json(502, {"error": "SteamGridDB redirected somewhere unexpected."})
+                    return
                 body = response.read(5 * 1024 * 1024 + 1)
                 if len(body) > 5 * 1024 * 1024:
                     self._send_json(502, {"error": "SteamGridDB returned an unexpectedly large response."})
@@ -408,6 +440,8 @@ class PlomcaseHandler(SimpleHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+        except SteamGridDBRedirectRefused:
+            self._send_json(502, {"error": "SteamGridDB redirected somewhere unexpected."})
         except HTTPError as error:
             try:
                 error_body = error.read(1024 * 1024)
@@ -420,6 +454,8 @@ class PlomcaseHandler(SimpleHTTPRequestHandler):
             self._send_json(error.code, {"error": message})
         except (URLError, TimeoutError, OSError):
             self._send_json(502, {"error": "Plomcase could not connect to SteamGridDB."})
+        except Exception:
+            self._send_json(500, {"error": "Something went wrong while fetching from SteamGridDB."})
 
     def _proxy_image(self):
         image_url = self._query().get("url", [""])[0]
@@ -447,6 +483,8 @@ class PlomcaseHandler(SimpleHTTPRequestHandler):
             self._send_json(error.code, {"error": f"Artwork host returned HTTP {error.code}."})
         except (URLError, TimeoutError, OSError):
             self._send_json(502, {"error": "Plomcase could not download this artwork."})
+        except Exception:
+            self._send_json(500, {"error": "Something went wrong while downloading this artwork."})
 
     def _launchbox_game(self):
         game_id = self._query().get("id", [""])[0]
@@ -506,6 +544,8 @@ class PlomcaseHandler(SimpleHTTPRequestHandler):
             self._send_json(502 if 300 <= error.code < 400 else error.code, {"error": f"LaunchBox returned HTTP {error.code}."})
         except (URLError, TimeoutError, OSError):
             self._send_json(502, {"error": "Plomcase could not download this artwork."})
+        except Exception:
+            self._send_json(500, {"error": "Something went wrong while downloading this artwork."})
 
     def log_message(self, format_string, *args):
         # Request paths contain no API key; avoid logging headers or forwarded secrets.

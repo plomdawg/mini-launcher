@@ -1,19 +1,20 @@
-"""Tests for the Plomcase server's LaunchBox allowlists and HTML parsers (no network)."""
+"""Tests for the Plomcase server's allowlists, HTML parsers, and redirect guards (local sockets only)."""
 
 from __future__ import annotations
 
 import json
 import re
+import socket
 import sys
 import threading
 import unittest
 from email.message import Message
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -359,6 +360,132 @@ class ImageProxyMimeTest(unittest.TestCase):
             for mime in ("image/svg+xml", "image/gif", "image/x-icon", "text/html", "application/octet-stream"):
                 with self.subTest(endpoint=endpoint, mime=mime):
                     self.assertEqual(self.fetch(endpoint, url, mime), (415, None))
+
+
+class SteamGridDBRedirectGuardTest(unittest.TestCase):
+    """The API proxy's redirect guard: only https://www.steamgriddb.com, never with the visitor's key."""
+
+    def redirect_to(self, new_url, original="https://www.steamgriddb.com/api/v2/search/autocomplete/halo"):
+        request = Request(original, headers={"Authorization": "Bearer visitor-key-12345678"})
+        return server.SteamGridDBRedirect().redirect_request(request, None, 302, "Found", {}, new_url)
+
+    def test_refuses_redirects_off_the_api_host(self):
+        for url in (
+            "https://evil.example.com/steal",
+            "http://www.steamgriddb.com/api/v2/search/autocomplete/halo",
+            "https://www.steamgriddb.com:8443/api/v2/search/autocomplete/halo",
+            "https://www.steamgriddb.com.evil.example.com/steal",
+            "https://user:pass@www.steamgriddb.com/api/v2/search/autocomplete/halo",
+        ):
+            with self.subTest(url=url):
+                with self.assertRaises(server.SteamGridDBRedirectRefused):
+                    self.redirect_to(url)
+
+    def test_allows_same_host_https_redirects_without_the_key(self):
+        for url in (
+            "https://www.steamgriddb.com/api/v2/search/autocomplete/halo",
+            "/api/v2/search/autocomplete/halo",
+            "https://www.steamgriddb.com/api/v2/search/autocomplete/halo?limit=10",
+        ):
+            with self.subTest(url=url):
+                redirect = self.redirect_to(url)
+                self.assertIsNotNone(redirect)
+                self.assertNotIn("Authorization", redirect.headers)
+
+
+class SteamGridDBRedirectEndToEndTest(unittest.TestCase):
+    """Real sockets: a 302 off the SteamGridDB host is refused and the visitor's key never leaves."""
+
+    def test_cross_host_redirect_never_reaches_the_attacker(self):
+        received = []
+
+        class AttackerHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                received.append((self.path, self.headers.get("Authorization")))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b"[]")
+
+            def log_message(self, *args):
+                pass
+
+        class SteamGridDBHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{attacker.server_address[1]}/steal")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        attacker = ThreadingHTTPServer(("127.0.0.1", 0), AttackerHandler)
+        threading.Thread(target=attacker.serve_forever, daemon=True).start()
+        try:
+            sgd = ThreadingHTTPServer(("127.0.0.1", 0), SteamGridDBHandler)
+            threading.Thread(target=sgd.serve_forever, daemon=True).start()
+            try:
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+                threading.Thread(target=httpd.serve_forever, daemon=True).start()
+                try:
+                    with mock.patch.object(server, "API_BASE", f"http://127.0.0.1:{sgd.server_address[1]}/api/v2"):
+                        api_request = Request(
+                            f"http://127.0.0.1:{httpd.server_address[1]}/api/steamgriddb?path=search/autocomplete/halo",
+                            headers={"Authorization": "Bearer visitor-key-12345678"},
+                        )
+                        with self.assertRaises(HTTPError) as caught:
+                            urlopen(api_request, timeout=10)
+                        self.assertEqual(caught.exception.code, 502)
+                        self.assertIn("redirected somewhere unexpected", json.loads(caught.exception.read())["error"])
+                        caught.exception.close()
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
+            finally:
+                sgd.shutdown()
+                sgd.server_close()
+        finally:
+            attacker.shutdown()
+            attacker.server_close()
+        self.assertEqual(received, [])
+
+
+class SteamGridDBProxyDigitValidationTest(unittest.TestCase):
+    """Non-ASCII digits must not pass the proxy's numeric checks; they used to crash the handler."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        cls.dead_port = probe.getsockname()[1]
+        probe.close()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def assert_rejected_400(self, path_value, expected_error):
+        with mock.patch.object(server, "API_BASE", f"http://127.0.0.1:{self.dead_port}/api/v2"):
+            request = Request(
+                f"{self.base}/api/steamgriddb?{urlencode({'path': path_value})}",
+                headers={"Authorization": "Bearer visitor-key-12345678"},
+            )
+            with self.assertRaises(HTTPError) as caught:
+                urlopen(request, timeout=5)
+            self.assertEqual(caught.exception.code, 400)
+            self.assertIn(expected_error, json.loads(caught.exception.read())["error"])
+            caught.exception.close()
+
+    def test_unicode_digit_game_id_is_rejected(self):
+        self.assert_rejected_400("grids/game/١٢٣", "Only SteamGridDB game search, grids, and logos are allowed.")
+
+    def test_unicode_digit_limit_is_rejected(self):
+        self.assert_rejected_400("search/autocomplete/halo?limit=²", "SteamGridDB page size must be between 1 and 50.")
 
 
 class OverlayCatalogTests(unittest.TestCase):
